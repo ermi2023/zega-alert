@@ -3,6 +3,11 @@ import 'package:flutter/services.dart';
 
 import '../config/theme.dart';
 
+const _authFocusedInputBorder = OutlineInputBorder(
+  borderRadius: BorderRadius.all(Radius.circular(12)),
+  borderSide: BorderSide(color: ZegaTheme.inputBorderFocused, width: 1.5),
+);
+
 /// A premium text input field with consistent styling for auth screens.
 /// Supports prefix icon, suffix action (visibility toggle), validation, and custom keyboard types.
 class ZegaTextField extends StatefulWidget {
@@ -114,9 +119,18 @@ class _ZegaTextFieldState extends State<ZegaTextField> {
         prefix: widget.prefix,
         suffixIcon: widget.suffix,
         counterText: '',
-        filled: true,
-        fillColor: ZegaTheme.white,
-        // The theme's inputDecorationTheme handles borders, but we can override for focus state
+        filled: false,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 10,
+        ),
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: _authFocusedInputBorder,
+        errorBorder: InputBorder.none,
+        focusedErrorBorder: _authFocusedInputBorder,
+        disabledBorder: InputBorder.none,
       ),
     );
   }
@@ -127,6 +141,7 @@ class ZegaPhoneField extends StatefulWidget {
   final TextEditingController controller;
   final String label;
   final String? hint;
+  final String? helperText;
   final String defaultCountryCode;
   final List<String> countryCodes;
   final String? Function(String?)? validator;
@@ -140,6 +155,7 @@ class ZegaPhoneField extends StatefulWidget {
     required this.controller,
     this.label = 'Phone Number',
     this.hint,
+    this.helperText,
     this.defaultCountryCode = '+251',
     this.countryCodes = const ['+251'],
     this.validator,
@@ -188,6 +204,10 @@ class _ZegaPhoneFieldState extends State<ZegaPhoneField> {
       controller: widget.controller,
       focusNode: _focusNode,
       keyboardType: TextInputType.phone,
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        LengthLimitingTextInputFormatter(9),
+      ],
       textInputAction: widget.onFieldSubmitted != null
           ? TextInputAction.done
           : TextInputAction.next,
@@ -200,8 +220,8 @@ class _ZegaPhoneFieldState extends State<ZegaPhoneField> {
       decoration: InputDecoration(
         labelText: widget.label,
         hintText: widget.hint,
-        filled: true,
-        fillColor: ZegaTheme.white,
+        helperText: widget.helperText,
+        filled: false,
         prefixIcon: Icon(
           Icons.phone_outlined,
           size: 22,
@@ -214,6 +234,17 @@ class _ZegaPhoneFieldState extends State<ZegaPhoneField> {
           hasFocus: _hasFocus,
         ),
         counterText: '',
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 10,
+        ),
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: _authFocusedInputBorder,
+        errorBorder: InputBorder.none,
+        focusedErrorBorder: _authFocusedInputBorder,
+        disabledBorder: InputBorder.none,
       ),
     );
   }
@@ -241,7 +272,7 @@ class _CountryCodeSelector extends StatelessWidget {
   Widget build(BuildContext context) {
     if (codes.length <= 1) {
       return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         child: Text(
           selectedCode,
           style: ZegaTheme.bodyLarge.copyWith(
@@ -900,8 +931,7 @@ class _ZegaPasswordFieldState extends State<ZegaPasswordField> {
         labelText: widget.label,
         hintText: widget.hint,
         helperText: widget.helperText,
-        filled: true,
-        fillColor: ZegaTheme.white,
+        filled: false,
         prefixIcon: Icon(
           Icons.lock_outline,
           size: 22,
@@ -920,6 +950,17 @@ class _ZegaPasswordFieldState extends State<ZegaPasswordField> {
           constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
         ),
         counterText: '',
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 10,
+        ),
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: _authFocusedInputBorder,
+        errorBorder: InputBorder.none,
+        focusedErrorBorder: _authFocusedInputBorder,
+        disabledBorder: InputBorder.none,
       ),
     );
   }

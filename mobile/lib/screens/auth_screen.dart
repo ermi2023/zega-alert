@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../config/constants.dart';
@@ -22,6 +23,11 @@ const Color _brandNavyAlpha55 = Color(0x8C183C59);
 const Color _policeGoldAlpha55 = Color(0x8CF59E0B);
 const Color _brandNavyAlpha78 = Color(0xC7183C59);
 const Color _brandNavyAlpha92 = Color(0xEB183C59);
+const BorderRadius _authInputRadius = BorderRadius.all(Radius.circular(12));
+const OutlineInputBorder _authFocusedInputBorder = OutlineInputBorder(
+  borderRadius: _authInputRadius,
+  borderSide: BorderSide(color: Color(0xFF2563EB), width: 1.5),
+);
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -42,28 +48,13 @@ class _AuthScreenState extends State<AuthScreen> {
   bool _busy = false;
   bool _canBioLogin = false;
   bool _acceptedTerms = false;
+  bool _useEmailForOtp = false;
+  bool _verificationPending = false;
+  bool _verificationCodeSent = false;
+  bool _verificationComplete = false;
   String _error = '';
   String? _region;
   String? _subCity;
-
-  bool get _formIsValid {
-    if (_busy) return false;
-    if (!_register) {
-      final identifier = _id.text.trim();
-      final isEmail = identifier.contains('@');
-      final idValid = isEmail
-          ? RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(identifier)
-          : _normalizePhone(identifier).length == 10 &&
-                _normalizePhone(identifier).startsWith('0');
-      return idValid && _password.text.isNotEmpty;
-    }
-    return _name.text.trim().isNotEmpty &&
-        _normalizePhone(_phone.text).length == 10 &&
-        _normalizePhone(_phone.text).startsWith('0') &&
-        _registrationPasswordError(_password.text) == null &&
-        _acceptedTerms &&
-        _region != null;
-  }
 
   String? _registrationPasswordError(String? value) {
     if (value == null || value.length < 8) return 'Use at least 8 characters';
@@ -74,6 +65,13 @@ class _AuthScreenState extends State<AuthScreen> {
     }
     return null;
   }
+
+  bool _isValidEthiopianMobile(String value) =>
+      RegExp(r'^[79]\d{8}$').hasMatch(value.replaceAll(RegExp(r'\D'), ''));
+
+  bool _isInternationalEthiopianMobile(String value) =>
+      RegExp(r'^\+251[79]\d{8}$')
+          .hasMatch(value.replaceAll(RegExp(r'[\s\-()]'), ''));
 
   @override
   void initState() {
@@ -189,9 +187,9 @@ class _AuthScreenState extends State<AuthScreen> {
           return;
         }
         final phone = _normalizePhone(_phone.text.trim());
-        if (phone.length != 10 || !phone.startsWith('0')) {
+        if (!_isValidEthiopianMobile(_phone.text)) {
           setState(() {
-            _error = AppLocalizations.of(context).validEthiopianMobileNumber;
+            _error = 'Enter 9 digits after +251, starting with 7 or 9.';
             _busy = false;
           });
           return;
@@ -203,49 +201,83 @@ class _AuthScreenState extends State<AuthScreen> {
           });
           return;
         }
-        Map<String, dynamic>? registered;
-        try {
-          registered = await Api.post('/auth/register', {
-            'full_name': _name.text.trim(),
-            'phone': phone,
-            'email': _email.text.trim(),
-            'password': _password.text,
-            'region': _region,
-            'sub_city': _subCity,
-            'accepted_terms': true,
-            'accepted_privacy': true,
-          }) as Map<String, dynamic>?;
-        } on ApiException catch (e) {
-          // A previous attempt may have created the account even if this
-          // device never received the response. Fall through to sign-in.
-          if (!e.message.toLowerCase().contains('already exists')) rethrow;
-        }
-
-        // Phone verification is best-effort: when the SMS gateway delivers an
-        // OTP we prompt for it, otherwise the server returns the code (or has
-        // already trusted the signup). Either way we must never block sign-in.
-        final devOtp = registered?['devOtp']?.toString();
-        if (devOtp == null || devOtp.isEmpty) {
-          final otp = await _askOtp();
-          if (otp != null && otp.isNotEmpty) {
+        final email = _email.text.trim().toLowerCase();
+        if (!_verificationComplete) {
+          dynamic otpResponse;
+          if (_verificationPending) {
+            otpResponse = _useEmailForOtp
+                ? await Api.post('/auth/request-email-otp', {
+                    'email': email,
+                    'purpose': 'verify_email',
+                  })
+                : await Api.post('/auth/request-otp', {
+                    'contact': phone,
+                    'purpose': 'verify_phone',
+                  });
+            _verificationCodeSent = true;
+          } else {
             try {
-              await Api.post('/auth/verify-otp', {
-                'contact': phone,
-                'code': otp,
-                'purpose': 'verify_phone',
+              otpResponse = await Api.post('/auth/register', {
+                'full_name': _name.text.trim(),
+                'phone': '+251${_phone.text.trim()}',
+                'email': email,
+                'otp_method': _useEmailForOtp ? 'email' : 'phone',
+                'password': _password.text,
+                'region': _region,
+                'sub_city': _subCity,
+                'accepted_terms': true,
+                'accepted_privacy': true,
               });
-            } catch (_) {
-              /* verification is optional; continue to sign-in */
+              _verificationPending = true;
+              _verificationCodeSent = true;
+            } on ApiException catch (e) {
+              if (e.statusCode == 409 ||
+                  e.message.toLowerCase().contains('already exists')) {
+                setState(
+                  () => _error = 'This phone number or email already has an account. Sign in or reset your password.',
+                );
+                return;
+              }
+              if (e.statusCode == 429 || e.statusCode == 503) {
+                _verificationPending = true;
+                _verificationCodeSent = e.statusCode == 429;
+              }
+              rethrow;
             }
           }
-        } else {
-          try {
+
+          final devOtp = otpResponse is Map
+              ? otpResponse['devOtp']?.toString()
+              : null;
+          if (_useEmailForOtp) {
+            final emailCode = await _askEmailOtp(email);
+            if (emailCode == null || !RegExp(r'^\d{6}$').hasMatch(emailCode)) {
+              setState(
+                () => _error = 'Enter the 6-digit email verification code.',
+              );
+              return;
+            }
+            await Api.post('/auth/verify-email-otp', {
+              'email': email,
+              'code': emailCode,
+              'purpose': 'verify_email',
+            });
+          } else {
+            final phoneCode = await _askOtp(fallbackCode: devOtp);
+            if (phoneCode == null || !RegExp(r'^\d{6}$').hasMatch(phoneCode)) {
+              setState(
+                () => _error = 'Enter the 6-digit phone verification code.',
+              );
+              return;
+            }
             await Api.post('/auth/verify-otp', {
               'contact': phone,
-              'code': devOtp,
+              'code': phoneCode,
               'purpose': 'verify_phone',
             });
-          } catch (_) {}
+          }
+          _verificationPending = false;
+          _verificationComplete = true;
         }
 
         final data = await Api.post('/auth/login', {
@@ -253,6 +285,7 @@ class _AuthScreenState extends State<AuthScreen> {
           'password': _password.text,
         });
         await _persistSession(data);
+        _verificationComplete = false;
         await _goHome();
         return;
       }
@@ -349,17 +382,78 @@ class _AuthScreenState extends State<AuthScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<String?> _askOtp() async {
+  Future<String?> _askEmailOtp(String email) async {
+    final controller = TextEditingController();
+    try {
+      return await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Verify your email first'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Enter the 6-digit code sent to $email.'),
+              TextField(
+                controller: controller,
+                keyboardType: TextInputType.number,
+                maxLength: 6,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: const InputDecoration(
+                  hintText: '000000',
+                  counterText: '',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Not now'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+              child: const Text('Verify email'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      controller.dispose();
+    }
+  }
+
+  Future<String?> _askOtp({String? fallbackCode}) async {
     final loc = AppLocalizations.of(context);
     final controller = TextEditingController();
     final code = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(loc.enterOtp),
-        content: TextField(
-          controller: controller,
-          keyboardType: TextInputType.number,
-          decoration: InputDecoration(hintText: loc.checkOtpHint),
+        title: Text(loc.verifyPhoneNumber),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              fallbackCode == null
+                  ? loc.enterOtpSentTo(_normalizePhone(_phone.text))
+                  : loc.smsDemoCodeNotice,
+            ),
+            if (fallbackCode != null) ...[
+              const SizedBox(height: 8),
+              SelectableText(fallbackCode),
+            ],
+            TextField(
+              controller: controller,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: InputDecoration(
+                hintText: loc.checkOtpHint,
+                counterText: '',
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -382,46 +476,62 @@ class _AuthScreenState extends State<AuthScreen> {
     final scheme = Theme.of(context).colorScheme;
     final bottomInset = MediaQuery.of(context).padding.bottom;
     final bottomPad = (bottomInset - 22).clamp(10.0, 60.0).toDouble();
+    final compactInputs = Theme.of(context).inputDecorationTheme.copyWith(
+      filled: false,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      border: InputBorder.none,
+      enabledBorder: InputBorder.none,
+      focusedBorder: _authFocusedInputBorder,
+      errorBorder: InputBorder.none,
+      focusedErrorBorder: _authFocusedInputBorder,
+      disabledBorder: InputBorder.none,
+    );
 
-    return Scaffold(
-      backgroundColor: _ink,
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
-            _hero(),
-            Transform.translate(
-              offset: const Offset(0, -34),
-              child: Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: _card(scheme, loc),
-                  ),
-                  const SizedBox(height: 14),
-                  TextButton.icon(
-                    onPressed: _busy ? null : _enterAsGuest,
-                    style: TextButton.styleFrom(foregroundColor: Colors.white),
-                    icon: const Icon(Icons.explore_outlined),
-                    label: Text(loc.continueAsGuest),
-                  ),
-                  TextButton.icon(
-                    onPressed: _busy ? null : _editServerUrl,
-                    style: TextButton.styleFrom(
-                      foregroundColor: Colors.white70,
+    return Theme(
+      data: Theme.of(context).copyWith(inputDecorationTheme: compactInputs),
+      child: Scaffold(
+        backgroundColor: _ink,
+        body: SingleChildScrollView(
+          child: Column(
+            children: [
+              _hero(),
+              Transform.translate(
+                offset: const Offset(0, -34),
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: _card(scheme, loc),
                     ),
-                    icon: const Icon(Icons.dns_outlined, size: 16),
-                    label: Text(
-                      loc.serverCurrentUrl(Api.baseUrl),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11),
+                    const SizedBox(height: 14),
+                    TextButton.icon(
+                      onPressed: _busy ? null : _enterAsGuest,
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.explore_outlined),
+                      label: Text(loc.continueAsGuest),
                     ),
-                  ),
-                  SizedBox(height: bottomPad),
-                ],
+                    TextButton.icon(
+                      onPressed: _busy ? null : _editServerUrl,
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white70,
+                      ),
+                      icon: const Icon(Icons.dns_outlined, size: 16),
+                      label: Text(
+                        loc.serverCurrentUrl(Api.baseUrl),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                    SizedBox(height: bottomPad),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -434,7 +544,10 @@ class _AuthScreenState extends State<AuthScreen> {
   Future<void> _forgotPassword() async {
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => ForgotPasswordScreen(initialPhone: _id.text.trim()),
+        builder: (_) => ForgotPasswordScreen(
+          initialPhone: _id.text.contains('@') ? '' : _id.text.trim(),
+          initialEmail: _id.text.contains('@') ? _id.text.trim() : '',
+        ),
       ),
     );
   }
@@ -611,6 +724,7 @@ class _AuthScreenState extends State<AuthScreen> {
             if (_register) ...[
               TextFormField(
                 controller: _name,
+                enabled: !_verificationPending && !_verificationComplete,
                 textInputAction: TextInputAction.next,
                 decoration: InputDecoration(
                   labelText: loc.fullName,
@@ -623,34 +737,58 @@ class _AuthScreenState extends State<AuthScreen> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: _phone,
+                enabled: !_verificationPending && !_verificationComplete,
                 keyboardType: TextInputType.phone,
                 textInputAction: TextInputAction.next,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(9),
+                ],
                 decoration: InputDecoration(
                   labelText: loc.phone,
                   hintText: '911 234 567',
                   prefixText: '+251 ',
                   prefixIcon: const Icon(Icons.phone_outlined),
-                  helperText: loc.ethiopianMobileNumber,
                   border: const OutlineInputBorder(),
                 ),
                 validator: (v) {
                   if (v == null || v.trim().isEmpty) return loc.required;
-                  final phone = _normalizePhone(v);
-                  return phone.length == 10 && phone.startsWith('0')
+                  return _isValidEthiopianMobile(v)
                       ? null
-                      : loc.validEthiopianMobileNumber;
+                      : 'Enter 9 digits after +251, starting with 7 or 9.';
                 },
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _email,
+                enabled: !_verificationPending && !_verificationComplete,
                 keyboardType: TextInputType.emailAddress,
                 textInputAction: TextInputAction.next,
                 decoration: InputDecoration(
-                  labelText: loc.emailOptional,
-                  helperText: loc.emailSignInHint,
+                  labelText: 'Email',
                   prefixIcon: Icon(Icons.email_outlined),
                   border: const OutlineInputBorder(),
+                ),
+                validator: (value) =>
+                    value != null &&
+                        RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                            .hasMatch(value.trim())
+                    ? null
+                    : 'Enter a valid email address.',
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed:
+                      _busy || _verificationComplete || _verificationCodeSent
+                      ? null
+                      : () => setState(() {
+                          _useEmailForOtp = !_useEmailForOtp;
+                          _error = '';
+                        }),
+                  child: Text(
+                    _useEmailForOtp ? 'Use phone instead' : 'Use email instead',
+                  ),
                 ),
               ),
               const SizedBox(height: 12),
@@ -704,7 +842,7 @@ class _AuthScreenState extends State<AuthScreen> {
                 textInputAction: TextInputAction.next,
                 decoration: InputDecoration(
                   labelText: loc.phoneOrEmail,
-                  hintText: loc.phoneExample,
+                  hintText: '+251 911 234 567 or user@email.com',
                   prefixIcon: Icon(Icons.phone_outlined),
                   border: const OutlineInputBorder(),
                 ),
@@ -716,10 +854,9 @@ class _AuthScreenState extends State<AuthScreen> {
                         ? null
                         : loc.invalidEmailAddress;
                   }
-                  final phone = _normalizePhone(id);
-                  return phone.length == 10 && phone.startsWith('0')
+                  return _isInternationalEthiopianMobile(id)
                       ? null
-                      : loc.invalidPhoneNumber;
+                      : 'Enter +251 followed by 9 digits starting with 7 or 9, or use your email.';
                 },
               ),
               const SizedBox(height: 12),
@@ -756,14 +893,12 @@ class _AuthScreenState extends State<AuthScreen> {
             const SizedBox(height: 12),
             TextFormField(
               controller: _password,
+              enabled: !_verificationPending && !_verificationComplete,
               obscureText: !_showPassword,
               textInputAction: TextInputAction.done,
               onFieldSubmitted: (_) => _busy ? null : _submit(),
               decoration: InputDecoration(
                 labelText: loc.password,
-                helperText: _register
-                    ? loc.registrationPasswordRequirements
-                    : null,
                 prefixIcon: const Icon(Icons.lock_outline),
                 suffixIcon: IconButton(
                   icon: Icon(
@@ -813,7 +948,7 @@ class _AuthScreenState extends State<AuthScreen> {
             SizedBox(
               height: 52,
               child: FilledButton(
-                onPressed: _formIsValid ? _submit : null,
+                onPressed: _busy ? null : _submit,
                 child: _busy
                     ? const SizedBox(
                         height: 22,
@@ -824,7 +959,13 @@ class _AuthScreenState extends State<AuthScreen> {
                         ),
                       )
                     : Text(
-                        _register ? loc.signUpAction : loc.signingIn,
+                        _register
+                            ? _verificationPending
+                                  ? 'Resend verification code'
+                                  : _verificationComplete
+                                  ? 'Finish sign in'
+                                  : loc.signUpAction
+                            : loc.signingIn,
                         style: const TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w600,

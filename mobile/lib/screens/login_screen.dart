@@ -134,11 +134,19 @@ class _LoginScreenState extends State<LoginScreen>
     if (trimmed.contains('@')) {
       return _validateEmail(trimmed);
     }
-    final phone = _normalizePhone(trimmed);
-    return phone.length == 10 && phone.startsWith('0')
+    return _isInternationalEthiopianMobile(trimmed)
         ? null
-        : loc.validPhoneOrEmailRequired;
+        : 'Enter +251 followed by 9 digits starting with 7 or 9, or use your email.';
   }
+
+  bool _isInternationalEthiopianMobile(String value) {
+    final phone = value.replaceAll(RegExp(r'[\s\-()]'), '');
+    return RegExp(r'^\+251[79]\d{8}$').hasMatch(phone);
+  }
+
+  bool get _formIsValid =>
+      _validateIdentifier(_identifierController.text) == null &&
+      _validatePassword(_passwordController.text) == null;
 
   /// Validate password
   String? _validatePassword(String? value) {
@@ -166,10 +174,7 @@ class _LoginScreenState extends State<LoginScreen>
         s.toLowerCase().contains('user not found')) {
       return loc.accountNotFound;
     }
-    return Api.userMessage(
-      e,
-      fallback: loc.signInFailed,
-    );
+    return Api.userMessage(e, fallback: loc.signInFailed);
   }
 
   Future<void> _submit() async {
@@ -233,8 +238,7 @@ class _LoginScreenState extends State<LoginScreen>
     try {
       final ok = await BiometricService.authenticate();
       if (!ok) {
-        if (mounted)
-          setState(() => _error = loc.biometricCancelled);
+        if (mounted) setState(() => _error = loc.biometricCancelled);
         return;
       }
       final refreshed = await Api.refreshSession();
@@ -273,7 +277,12 @@ class _LoginScreenState extends State<LoginScreen>
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ForgotPasswordScreen(
-          initialPhone: _identifierController.text.trim(),
+          initialPhone: _identifierController.text.contains('@')
+              ? ''
+              : _identifierController.text.trim(),
+          initialEmail: _identifierController.text.contains('@')
+              ? _identifierController.text.trim()
+              : '',
         ),
       ),
     );
@@ -438,7 +447,7 @@ class _LoginScreenState extends State<LoginScreen>
             label: loc.logIn,
             onPressed: _isLoading ? null : _submit,
             isLoading: _isLoading,
-            isEnabled: _formKey.currentState?.validate() ?? false,
+            isEnabled: _formIsValid,
             height: 52,
             borderRadius: 28,
           ),

@@ -1029,9 +1029,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
           title: Text(loc.fanIdentityTitle),
           subtitle: Text(loc.fanIdentityDescription),
           trailing: const Icon(Icons.chevron_right),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const IdVerificationScreen()),
-          ),
+          onTap: () async {
+            await Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const IdVerificationScreen()),
+            );
+            if (mounted && _loggedIn) await _load();
+          },
         ),
       ),
     );

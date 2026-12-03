@@ -7,9 +7,14 @@ import '../l10n/app_localizations.dart';
 import '../services/api.dart';
 
 class ForgotPasswordScreen extends StatefulWidget {
-  const ForgotPasswordScreen({super.key, this.initialPhone = ''});
+  const ForgotPasswordScreen({
+    super.key,
+    this.initialPhone = '',
+    this.initialEmail = '',
+  });
 
   final String initialPhone;
+  final String initialEmail;
 
   @override
   State<ForgotPasswordScreen> createState() => _ForgotPasswordScreenState();
@@ -19,18 +24,22 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   AppLocalizations get loc => AppLocalizations.of(context);
 
   final _phone = TextEditingController();
+  final _email = TextEditingController();
   final _newPassword = TextEditingController();
   final _confirmPassword = TextEditingController();
   final _otpControllers = List.generate(6, (_) => TextEditingController());
   final _otpFocus = List.generate(6, (_) => FocusNode());
   final _phoneForm = GlobalKey<FormState>();
+  final _emailForm = GlobalKey<FormState>();
   final _passwordForm = GlobalKey<FormState>();
   Timer? _countdown;
   String? _resetToken;
-  String? _developmentCode;
   String? _error;
   bool _busy = false;
   bool _showPassword = false;
+  bool _useEmailForOtp = false;
+  bool _otpWasSent = false;
+  String? _developmentCode;
   int _step = 0;
   int _secondsUntilResend = 0;
 
@@ -38,12 +47,14 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   void initState() {
     super.initState();
     _phone.text = widget.initialPhone;
+    _email.text = widget.initialEmail;
   }
 
   @override
   void dispose() {
     _countdown?.cancel();
     _phone.dispose();
+    _email.dispose();
     _newPassword.dispose();
     _confirmPassword.dispose();
     for (final controller in _otpControllers) {
@@ -67,18 +78,25 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   }
 
   Future<void> _sendCode({bool resend = false}) async {
-    if (!resend && !(_phoneForm.currentState?.validate() ?? false)) return;
+    final form = _useEmailForOtp ? _emailForm : _phoneForm;
+    if (!resend && !(form.currentState?.validate() ?? false)) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final response = await Api.post('/auth/request-otp', {
-        'contact': _normalizedPhone(),
-        'purpose': 'reset_password',
-      });
+      final response = _useEmailForOtp
+          ? await Api.post('/auth/request-email-otp', {
+              'email': _email.text.trim().toLowerCase(),
+              'purpose': 'reset_password',
+            })
+          : await Api.post('/auth/request-otp', {
+              'contact': _normalizedPhone(),
+              'purpose': 'reset_password',
+            });
       if (!mounted) return;
-      _developmentCode = response is Map
+      _otpWasSent = true;
+      _developmentCode = !_useEmailForOtp && response is Map
           ? response['devOtp']?.toString()
           : null;
       if (resend) {
@@ -93,7 +111,12 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       _startCountdown();
       _otpFocus.first.requestFocus();
     } catch (e) {
-      if (mounted) setState(() => _error = Api.userMessage(e));
+      if (mounted) {
+        setState(() {
+          if (e is ApiException && e.statusCode == 429) _otpWasSent = true;
+          _error = Api.userMessage(e);
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -122,11 +145,17 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       _error = null;
     });
     try {
-      final response = await Api.post('/auth/verify-otp', {
-        'contact': _normalizedPhone(),
-        'code': code,
-        'purpose': 'reset_password',
-      });
+      final response = _useEmailForOtp
+          ? await Api.post('/auth/verify-email-otp', {
+              'email': _email.text.trim().toLowerCase(),
+              'code': code,
+              'purpose': 'reset_password',
+            })
+          : await Api.post('/auth/verify-otp', {
+              'contact': _normalizedPhone(),
+              'code': code,
+              'purpose': 'reset_password',
+            });
       if (!mounted) return;
       _resetToken = response is Map ? response['resetToken']?.toString() : null;
       if (_resetToken == null || _resetToken!.isEmpty) {
@@ -194,11 +223,11 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                             _progress(colors),
                             const SizedBox(height: 24),
                             Icon(
-                              _step == 0
-                                  ? Icons.shield_outlined
-                                  : _step == 1
-                                  ? Icons.sms_outlined
-                                  : Icons.lock_reset_outlined,
+                              _step == 2
+                                  ? Icons.lock_reset_outlined
+                                  : _useEmailForOtp
+                                  ? Icons.email_outlined
+                                  : Icons.sms_outlined,
                               size: 42,
                               color: const Color(0xFF2563EB),
                             ),
@@ -207,7 +236,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                               _step == 0
                                   ? 'Forgot password?'
                                   : _step == 1
-                                  ? 'Verify your number'
+                                  ? 'Verify your ${_useEmailForOtp ? 'email' : 'phone'}'
                                   : 'Create a new password',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
@@ -219,9 +248,9 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                             const SizedBox(height: 8),
                             Text(
                               _step == 0
-                                  ? 'We’ll send a verification code to the phone number on your account.'
+                                  ? 'We’ll send a verification code to your ${_useEmailForOtp ? 'email address' : 'phone number'}.'
                                   : _step == 1
-                                  ? 'Enter the 6-digit code sent to ${_normalizedPhone()}.'
+                                  ? 'Enter the 6-digit code sent to ${_useEmailForOtp ? _email.text.trim() : _normalizedPhone()}.'
                                   : 'Choose a strong password you have not used before.',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
@@ -230,27 +259,38 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                               ),
                             ),
                             const SizedBox(height: 24),
-                            if (_step == 0) _phoneInput(),
+                            if (_step == 0) ...[
+                              if (_useEmailForOtp)
+                                _emailInput()
+                              else
+                                _phoneInput(),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton(
+                                  onPressed: _busy || _otpWasSent
+                                      ? null
+                                      : () => setState(() {
+                                          _useEmailForOtp = !_useEmailForOtp;
+                                          _error = null;
+                                          _developmentCode = null;
+                                        }),
+                                  child: Text(
+                                    _useEmailForOtp
+                                        ? 'Use phone instead'
+                                        : 'Use email instead',
+                                  ),
+                                ),
+                              ),
+                            ],
                             if (_step == 1) ...[
                               _otpInput(),
                               if (_developmentCode != null) ...[
                                 const SizedBox(height: 12),
-                                Container(
-                                  padding: const EdgeInsets.all(12),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFFFF7ED),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: const Color(0xFFFED7AA),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    'Development OTP (shown because SMS delivery is unavailable): '
-                                    '$_developmentCode. Available only from non-production servers.',
-                                    style: const TextStyle(
-                                      color: Color(0xFF9A3412),
-                                      fontSize: 12,
-                                    ),
+                                Text(
+                                  'Development OTP: $_developmentCode',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: Color(0xFF9A3412),
                                   ),
                                 ),
                               ],
@@ -315,12 +355,21 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                               TextButton(
                                 onPressed: _busy
                                     ? null
-                                    : () => setState(() {
-                                        _step = 0;
-                                        _error = null;
-                                      }),
-                                child: const Text(
-                                  'Use a different phone number',
+                                    : () {
+                                        _countdown?.cancel();
+                                        setState(() {
+                                          _step = 0;
+                                          _error = null;
+                                          _developmentCode = null;
+                                          _secondsUntilResend = 0;
+                                          for (final controller
+                                              in _otpControllers) {
+                                            controller.clear();
+                                          }
+                                        });
+                                      },
+                                child: Text(
+                                  'Use a different ${_useEmailForOtp ? 'email address' : 'phone number'}',
                                 ),
                               ),
                           ],
@@ -349,6 +398,31 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           ),
         );
       }),
+    );
+  }
+
+  Widget _emailInput() {
+    return Form(
+      key: _emailForm,
+      child: TextFormField(
+        controller: _email,
+        keyboardType: TextInputType.emailAddress,
+        textCapitalization: TextCapitalization.none,
+        textInputAction: TextInputAction.done,
+        decoration: InputDecoration(
+          labelText: 'Email',
+          hintText: 'you@example.com',
+          prefixIcon: const Icon(Icons.email_outlined),
+          filled: true,
+          fillColor: const Color(0xFFF8FAFC),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+        validator: (value) =>
+            value != null &&
+                RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value.trim())
+            ? null
+            : 'Enter a valid email address.',
+      ),
     );
   }
 

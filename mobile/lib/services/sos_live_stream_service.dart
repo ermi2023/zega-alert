@@ -44,17 +44,42 @@ class SosLiveStreamService {
       await localRenderer.initialize();
       _rendererInitialized = true;
       if (_stopRequested) return;
-      _localStream = await navigator.mediaDevices.getUserMedia({
-        'audio': true,
-        'video': mediaType == 'video'
-            ? {'width': 640, 'height': 480, 'frameRate': 15}
-            : false,
-      });
-      if (_localStream!.getAudioTracks().isEmpty) {
+      final videoConstraints = {'width': 640, 'height': 480, 'frameRate': 15};
+      try {
+        _localStream = await navigator.mediaDevices.getUserMedia({
+          'audio': true,
+          'video': mediaType == 'video' ? videoConstraints : false,
+        });
+      } catch (error) {
+        if (mediaType == 'video' && _isMissingMediaDevice(error)) {
+          try {
+            _localStream = await navigator.mediaDevices.getUserMedia({
+              'audio': false,
+              'video': videoConstraints,
+            });
+          } catch (videoError) {
+            if (_isMissingMediaDevice(videoError)) {
+              throw StateError(
+                'No camera was found. Connect or enable a camera, then try again.',
+              );
+            }
+            rethrow;
+          }
+        } else if (mediaType == 'audio' && _isMissingMediaDevice(error)) {
+          throw StateError(
+            'No microphone was found. Connect or enable a microphone, then try again.',
+          );
+        } else {
+          rethrow;
+        }
+      }
+      if (mediaType == 'audio' && _localStream!.getAudioTracks().isEmpty) {
         throw StateError('Microphone access is required for live SOS audio.');
       }
       if (mediaType == 'video' && _localStream!.getVideoTracks().isEmpty) {
-        throw StateError('Camera access is required for live SOS video.');
+        throw StateError(
+          'No camera was found. Connect or enable a camera, then try again.',
+        );
       }
       if (_stopRequested) return;
       localRenderer.srcObject = _localStream;
@@ -299,5 +324,11 @@ class SosLiveStreamService {
 
   void _setStatus(String status, [String? error]) {
     onStatusChanged?.call(status, error);
+  }
+
+  bool _isMissingMediaDevice(Object error) {
+    final details = error.toString().toLowerCase();
+    return details.contains('notfounderror') ||
+        details.contains('requested device not found');
   }
 }

@@ -1,8 +1,15 @@
 import { query } from '../config/db.js';
 import { ok, fail } from '../utils/response.js';
 import { decrypt } from '../utils/crypto.js';
+import { normalizePhone } from '../utils/phone.js';
 
 const maskFan = (fanNumber) => `${fanNumber.slice(0, 4)}****${fanNumber.slice(-4)}`;
+
+const phoneMatches = (recordPhone, registeredPhone) => {
+  const fanPhone = normalizePhone(decrypt(recordPhone));
+  const userPhone = normalizePhone(registeredPhone);
+  return Boolean(fanPhone && userPhone && fanPhone === userPhone);
+};
 
 const presentMockRecord = (record) => ({
   full_name: decrypt(record.full_name),
@@ -46,20 +53,62 @@ const verifyFanNumber = async (req, res, rawFanNumber) => {
   }
 
   const user = await query(
-    'SELECT is_identity_verified FROM users WHERE id = $1',
+    'SELECT is_identity_verified, phone FROM users WHERE id = $1',
     [req.user.id],
   );
   if (user.rows[0]?.is_identity_verified) {
     const { rows } = await query(
       `SELECT full_name, phone, fan_number
-       FROM fan_verification_records WHERE verified_user_id = $1`,
+       FROM fan_verification_records
+       WHERE verified_user_id = $1
+       ORDER BY verified_at DESC NULLS LAST
+       LIMIT 1`,
       [req.user.id],
     );
+    if (rows[0] && phoneMatches(rows[0].phone, user.rows[0].phone)) {
+      return ok(res, {
+        status: 'verified',
+        verified: true,
+        message: 'Your identity is already verified.',
+        mock_record: presentMockRecord(rows[0]),
+      });
+    }
+
+    await query(
+      'UPDATE users SET is_identity_verified = FALSE WHERE id = $1',
+      [req.user.id],
+    );
+  }
+
+  const candidate = await query(
+    `SELECT id, full_name, phone, fan_number
+     FROM fan_verification_records
+     WHERE fan_number = $1
+       AND is_active = TRUE
+       AND (verified_user_id IS NULL OR verified_user_id = $2)
+     LIMIT 1`,
+    [fanNumber, req.user.id],
+  );
+  if (!candidate.rows.length || !phoneMatches(candidate.rows[0].phone, user.rows[0]?.phone)) {
+    await query(
+      `INSERT INTO audit_log (user_id, action, entity, detail)
+       VALUES ($1, 'verify_identity_by_fan', 'users', $2)`,
+      [
+        req.user.id,
+        JSON.stringify({
+          fan_number: maskFan(fanNumber),
+          matched: false,
+          reason: candidate.rows.length ? 'phone_mismatch' : 'fan_not_found',
+        }),
+      ],
+    );
     return ok(res, {
-      status: 'verified',
-      verified: true,
-      message: 'Your identity is already verified.',
-      mock_record: rows[0] ? presentMockRecord(rows[0]) : null,
+      status: 'not_verified',
+      verified: false,
+      message: candidate.rows.length
+        ? 'The phone number on this FAN record does not match your registered phone number.'
+        : 'This FAN number is not in the active verification records. Check it or contact an administrator.',
+      mock_record: null,
     });
   }
 
@@ -67,12 +116,12 @@ const verifyFanNumber = async (req, res, rawFanNumber) => {
     `WITH claimed AS (
        UPDATE fan_verification_records
        SET verified_user_id = $2, verified_at = now(), updated_at = now()
-       WHERE fan_number = $1
+       WHERE id = $1
          AND is_active = TRUE
          AND (verified_user_id IS NULL OR verified_user_id = $2)
          AND EXISTS (
            SELECT 1 FROM users
-           WHERE id = $2 AND is_identity_verified = FALSE
+           WHERE id = $2 AND phone = $3 AND is_identity_verified = FALSE
          )
        RETURNING id, full_name, phone, fan_number
      )
@@ -81,7 +130,7 @@ const verifyFanNumber = async (req, res, rawFanNumber) => {
      FROM claimed
      WHERE u.id = $2
      RETURNING u.id, claimed.full_name, claimed.phone, claimed.fan_number`,
-    [fanNumber, req.user.id],
+    [candidate.rows[0].id, req.user.id, user.rows[0].phone],
   );
 
   await query(
@@ -128,20 +177,27 @@ export const verifyByQr = async (req, res) => {
 
 export const getVerificationStatus = async (req, res) => {
   const { rows } = await query(
-    `SELECT u.is_identity_verified,
+    `SELECT u.phone AS registered_phone,
             f.full_name AS record_full_name,
             f.phone AS record_phone,
             f.fan_number AS record_fan_number
      FROM users u
-     LEFT JOIN fan_verification_records f ON f.verified_user_id = u.id
+     LEFT JOIN LATERAL (
+       SELECT linked.full_name, linked.phone, linked.fan_number
+       FROM fan_verification_records linked
+       WHERE linked.verified_user_id = u.id
+       ORDER BY linked.verified_at DESC NULLS LAST
+       LIMIT 1
+     ) f ON TRUE
      WHERE u.id = $1`,
     [req.user.id],
   );
   if (!rows[0]) return fail(res, 'User not found', 404);
 
+  const verified = phoneMatches(rows[0].record_phone, rows[0].registered_phone);
   return ok(res, {
-    verified: rows[0].is_identity_verified,
-    status: rows[0].is_identity_verified ? 'verified' : 'not_verified',
+    verified,
+    status: verified ? 'verified' : 'not_verified',
     verification_source: 'admin_fan_records',
     mock_record: rows[0].record_fan_number
       ? presentMockRecord({

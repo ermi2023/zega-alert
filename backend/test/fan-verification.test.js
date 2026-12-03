@@ -43,7 +43,7 @@ test('identity verification requires an active admin FAN record', async () => {
       token: admin.token,
       body: {
         full_name: 'Mock Citizen',
-        phone: `09${suffix}`,
+        phone: `+2519${suffix}`,
         fan_number: fanNumber,
       },
     });
@@ -62,6 +62,21 @@ test('identity verification requires an active admin FAN record', async () => {
     )).rows.length) {
       unmatchedFan = (BigInt(unmatchedFan) + 1n).toString().padStart(16, '0');
     }
+
+    await pool.query(
+      'UPDATE users SET is_identity_verified = TRUE WHERE id = $1',
+      [userId],
+    );
+    const staleStatus = await api(ctx.baseUrl, '/api/verification/status', {
+      token: citizen.token,
+    });
+    assert.equal(staleStatus.body.data.status, 'not_verified');
+    assert.equal(staleStatus.body.data.verified, false);
+    const staleProfile = await api(ctx.baseUrl, '/api/auth/me', {
+      token: citizen.token,
+    });
+    assert.equal(staleProfile.body.data.is_identity_verified, false);
+
     const unmatched = await api(ctx.baseUrl, '/api/verification/fan', {
       method: 'POST',
       token: citizen.token,
@@ -97,6 +112,25 @@ test('identity verification requires an active admin FAN record', async () => {
       token: admin.token,
       body: { is_active: true },
     });
+
+    await pool.query('UPDATE users SET phone = $1 WHERE id = $2', [`08${suffix}`, userId]);
+    const phoneMismatch = await api(ctx.baseUrl, '/api/verification/fan', {
+      method: 'POST',
+      token: citizen.token,
+      body: { fan_number: fanNumber },
+    });
+    assert.equal(phoneMismatch.body.data.status, 'not_verified');
+    assert.match(phoneMismatch.body.data.message, /registered phone number/);
+    const mismatchStatus = await api(ctx.baseUrl, '/api/verification/status', {
+      token: citizen.token,
+    });
+    assert.equal(mismatchStatus.body.data.verified, false);
+    const mismatchProfile = await api(ctx.baseUrl, '/api/auth/me', {
+      token: citizen.token,
+    });
+    assert.equal(mismatchProfile.body.data.is_identity_verified, false);
+    await pool.query('UPDATE users SET phone = $1 WHERE id = $2', [`09${suffix}`, userId]);
+
     const matched = await api(ctx.baseUrl, '/api/verification/qr', {
       method: 'POST',
       token: citizen.token,
@@ -111,7 +145,7 @@ test('identity verification requires an active admin FAN record', async () => {
     assert.equal(matched.body.data.status, 'verified');
     assert.deepEqual(matched.body.data.mock_record, {
       full_name: 'Mock Citizen',
-      phone: `09${suffix}`,
+      phone: `+2519${suffix}`,
       fan_number: fanNumber,
     });
     assert.equal(JSON.stringify(matched.body.data).includes('Name from original ID QR'), false);
@@ -127,6 +161,11 @@ test('identity verification requires an active admin FAN record', async () => {
       token: citizen.token,
     });
     assert.equal(status.body.data.verified, true);
+    const verifiedProfile = await api(ctx.baseUrl, '/api/auth/me', {
+      token: citizen.token,
+    });
+    assert.equal(verifiedProfile.body.data.is_identity_verified, true);
+    assert.equal(verifiedProfile.body.data.full_name, 'FAN verification test');
   } finally {
     if (recordId) {
       await pool.query('DELETE FROM fan_verification_records WHERE id = $1', [recordId]);

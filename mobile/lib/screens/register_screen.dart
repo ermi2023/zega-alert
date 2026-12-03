@@ -38,6 +38,10 @@ class _RegisterScreenState extends State<RegisterScreen>
 
   // State
   bool _isLoading = false;
+  bool _verificationPending = false;
+  bool _verificationCodeSent = false;
+  bool _verificationComplete = false;
+  bool _useEmailForOtp = false;
   String _error = '';
   String? _selectedRegion;
   String? _selectedSubCity;
@@ -149,14 +153,18 @@ class _RegisterScreenState extends State<RegisterScreen>
     if (value == null || value.trim().isEmpty) {
       return loc.required;
     }
-    final phone = _normalizePhone(value);
-    if (phone.length == 10 && phone.startsWith('0')) return null;
-    return 'Enter a valid Ethiopian mobile number (e.g., 0911234567)';
+    final digits = value.replaceAll(RegExp(r'\D'), '');
+    if (RegExp(r'^[79]\d{8}$').hasMatch(digits)) {
+      return null;
+    }
+    return 'Enter 9 digits after +251, starting with 7 or 9.';
   }
 
   /// Validate email (optional)
   String? _validateEmail(String? value) {
-    if (value == null || value.trim().isEmpty) return null;
+    if (value == null || value.trim().isEmpty) {
+      return 'Email is required for verification';
+    }
     if (RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value.trim()))
       return null;
     return 'Enter a valid email address';
@@ -220,57 +228,76 @@ class _RegisterScreenState extends State<RegisterScreen>
 
     try {
       final phone = _normalizePhone(_phoneController.text.trim());
+      final email = _emailController.text.trim().toLowerCase();
 
-      // Step 1: Register
-      Map<String, dynamic>? registered;
-      try {
-        registered = await Api.post('/auth/register', {
-          'full_name': _nameController.text.trim(),
-          'phone': phone,
-          'email': _emailController.text.trim(),
-          'password': _passwordController.text,
-          'region': _selectedRegion,
-          'sub_city': _selectedSubCity,
-          'accepted_terms': true,
-          'accepted_privacy': true,
-        }) as Map<String, dynamic>?;
-      } on ApiException catch (e) {
-        if (e.statusCode == 409 ||
-            e.message.toLowerCase().contains('already exists')) {
+      if (!_verificationComplete) {
+        dynamic otpResponse;
+        if (!_verificationPending) {
+          try {
+            final registered = await Api.post('/auth/register', {
+              'full_name': _nameController.text.trim(),
+              'phone': '+251${_phoneController.text.trim()}',
+              'email': email,
+              'otp_method': _useEmailForOtp ? 'email' : 'phone',
+              'password': _passwordController.text,
+              'region': _selectedRegion,
+              'sub_city': _selectedSubCity,
+              'accepted_terms': true,
+              'accepted_privacy': true,
+            });
+            if (registered == null) {
+              setState(
+                () => _error =
+                    'Your account could not be confirmed. Please try again.',
+              );
+              return;
+            }
+            _verificationPending = true;
+            _verificationCodeSent = true;
+            otpResponse = registered;
+          } on ApiException catch (e) {
+            if (e.statusCode == 409 ||
+                e.message.toLowerCase().contains('already exists')) {
+              setState(
+                () => _error = 'This phone number or email already has an account. Sign in or reset your password.',
+              );
+              return;
+            }
+            if (e.statusCode == 429 || e.statusCode == 503) {
+              _verificationPending = true;
+              _verificationCodeSent = e.statusCode == 429;
+            }
+            rethrow;
+          }
+        } else if (_useEmailForOtp) {
+          otpResponse = await Api.post('/auth/request-email-otp', {
+            'email': email,
+            'purpose': 'verify_email',
+          });
+          _verificationCodeSent = true;
+        } else {
+          otpResponse = await Api.post('/auth/request-otp', {
+            'contact': phone,
+            'purpose': 'verify_phone',
+          });
+          _verificationCodeSent = true;
+        }
+
+        final devOtp = otpResponse is Map
+            ? otpResponse['devOtp']?.toString()
+            : null;
+        final verified = _useEmailForOtp
+            ? await _askEmailOtp(email)
+            : await _askOtp(phone, fallbackCode: devOtp);
+        if (!mounted) return;
+        if (!verified) {
           setState(
-            () => _error = 'This phone number or email already has an account. Sign in or reset your password.',
+            () => _error = 'Your account was created, but verification is not complete. Send another code to continue.',
           );
           return;
         }
-        rethrow;
-      }
-
-      if (registered == null) {
-        setState(
-          () =>
-              _error = 'Your account could not be confirmed. Please try again.',
-        );
-        return;
-      }
-
-      final otpDelivery = registered['otp_delivery']?.toString();
-      if (otpDelivery == 'unavailable') {
-        setState(
-          () => _error =
-              'Your account was created, but a phone verification code could not be sent to $phone. Please try again later.',
-        );
-        return;
-      }
-
-      // The demo code is displayed for the user to enter; it is never auto-verified.
-      final devOtp = registered['devOtp']?.toString();
-      final verified = await _askOtp(phone, fallbackCode: devOtp);
-      if (!mounted) return;
-      if (!verified) {
-        setState(
-          () => _error = 'Your account was created, but phone verification is not complete. Enter the code to finish signing in.',
-        );
-        return;
+        _verificationPending = false;
+        _verificationComplete = true;
       }
 
       // Step 3: Auto-login after registration
@@ -286,6 +313,7 @@ class _RegisterScreenState extends State<RegisterScreen>
       );
       await Api.setRefreshToken(data['refreshToken']);
       await Api.setProfile(data['user'] as Map<String, dynamic>?);
+      _verificationComplete = false;
 
       if (!mounted) return;
       Navigator.of(
@@ -299,6 +327,113 @@ class _RegisterScreenState extends State<RegisterScreen>
       if (mounted) {
         setState(() => _isLoading = false);
       }
+    }
+  }
+
+  Future<bool> _askEmailOtp(String email) async {
+    final controller = TextEditingController();
+    String? verificationError;
+    bool verifying = false;
+    try {
+      final result = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            Future<void> verify() async {
+              final code = controller.text.trim();
+              if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+                setDialogState(
+                  () => verificationError = 'Enter the 6-digit code.',
+                );
+                return;
+              }
+
+              setDialogState(() {
+                verifying = true;
+                verificationError = null;
+              });
+              try {
+                await Api.post('/auth/verify-email-otp', {
+                  'email': email,
+                  'code': code,
+                  'purpose': 'verify_email',
+                });
+                if (dialogContext.mounted) {
+                  Navigator.of(dialogContext).pop(true);
+                }
+              } catch (error) {
+                if (!dialogContext.mounted) return;
+                setDialogState(() {
+                  verifying = false;
+                  verificationError =
+                      error is ApiException && error.statusCode == 400
+                      ? 'That code is incorrect or expired. Please try again.'
+                      : Api.userMessage(
+                          error,
+                          fallback: 'We could not verify this email. Please try again.',
+                        );
+                });
+              }
+            }
+
+            return AlertDialog(
+              title: const Text('Verify your email first'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Enter the 6-digit code sent to $email.'),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: controller,
+                    keyboardType: TextInputType.number,
+                    textAlign: TextAlign.center,
+                    maxLength: 6,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: const InputDecoration(
+                      counterText: '',
+                      hintText: '000000',
+                    ),
+                    autofocus: true,
+                    enabled: !verifying,
+                  ),
+                  if (verificationError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      verificationError!,
+                      style: TextStyle(
+                        color: Theme.of(dialogContext).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: verifying
+                      ? null
+                      : () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('Not now'),
+                ),
+                FilledButton(
+                  onPressed: verifying ? null : verify,
+                  child: verifying
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Verify email'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      return result == true;
+    } finally {
+      controller.dispose();
     }
   }
 
@@ -647,6 +782,7 @@ class _RegisterScreenState extends State<RegisterScreen>
           // Full Name
           ZegaTextField(
             controller: _nameController,
+            enabled: !_verificationPending && !_verificationComplete,
             focusNode: _nameFocus,
             label: loc.fullName,
             hint: 'Enter your full name',
@@ -661,6 +797,7 @@ class _RegisterScreenState extends State<RegisterScreen>
           // Phone Number
           ZegaPhoneField(
             controller: _phoneController,
+            enabled: !_verificationPending && !_verificationComplete,
             focusNode: _phoneFocus,
             label: loc.phone,
             hint: '911 234 567',
@@ -671,35 +808,47 @@ class _RegisterScreenState extends State<RegisterScreen>
           ),
           const SizedBox(height: ZegaTheme.space20),
 
-          // Email (Optional)
+          // Email remains required as a contact and account recovery address.
           ZegaTextField(
             controller: _emailController,
+            enabled: !_verificationPending && !_verificationComplete,
             focusNode: _emailFocus,
-            label: 'Email (Optional)',
+            label: 'Email',
             hint: 'your@email.com',
             prefixIcon: Icons.email_outlined,
             keyboardType: TextInputType.emailAddress,
             textInputAction: TextInputAction.next,
             validator: _validateEmail,
-            helperText: 'Add an email so you can also sign in with it',
+          ),
+          TextButton(
+            onPressed: _verificationComplete || _verificationCodeSent
+                ? null
+                : () => setState(() {
+                    _useEmailForOtp = !_useEmailForOtp;
+                    _error = '';
+                  }),
+            child: Text(
+              _useEmailForOtp ? 'Use phone instead' : 'Use email instead',
+            ),
           ),
           const SizedBox(height: ZegaTheme.space20),
 
           // Password
           ZegaPasswordField(
             controller: _passwordController,
+            enabled: !_verificationPending && !_verificationComplete,
             focusNode: _passwordFocus,
             label: loc.password,
             hint: 'Create a strong password',
             textInputAction: TextInputAction.next,
             validator: _validatePassword,
-            helperText: 'At least 8 characters',
           ),
           const SizedBox(height: ZegaTheme.space20),
 
           // Confirm Password
           ZegaPasswordField(
             controller: _confirmPasswordController,
+            enabled: !_verificationPending && !_verificationComplete,
             focusNode: _confirmPasswordFocus,
             label: 'Confirm Password',
             hint: 'Re-enter your password',
@@ -726,10 +875,13 @@ class _RegisterScreenState extends State<RegisterScreen>
 
           // Create Account Button
           ZegaPrimaryButton(
-            label: 'Create Account',
+            label: _verificationPending
+                ? 'Resend Verification Code'
+                : _verificationComplete
+                ? 'Finish Sign In'
+                : 'Create Account',
             onPressed: _isLoading ? null : _submit,
             isLoading: _isLoading,
-            isEnabled: _formKey.currentState?.validate() ?? false,
             height: 56,
             borderRadius: 28,
           ),
@@ -739,30 +891,33 @@ class _RegisterScreenState extends State<RegisterScreen>
   }
 
   Widget _buildLocationCheckbox() {
-    return CheckboxListTile(
-      contentPadding: EdgeInsets.zero,
-      controlAffinity: ListTileControlAffinity.leading,
-      value: _useDeviceLocation,
-      onChanged: _isFetchingLocation ? null : _onToggleUseLocation,
-      activeColor: ZegaTheme.primaryNavy,
-      title: Text(
-        'Use my current location',
-        style: ZegaTheme.bodyMedium.copyWith(
-          fontWeight: FontWeight.w600,
-          color: ZegaTheme.mainText,
+    return Material(
+      color: Colors.transparent,
+      child: CheckboxListTile(
+        contentPadding: EdgeInsets.zero,
+        controlAffinity: ListTileControlAffinity.leading,
+        value: _useDeviceLocation,
+        onChanged: _isFetchingLocation ? null : _onToggleUseLocation,
+        activeColor: ZegaTheme.primaryNavy,
+        title: Text(
+          'Use my current location',
+          style: ZegaTheme.bodyMedium.copyWith(
+            fontWeight: FontWeight.w600,
+            color: ZegaTheme.mainText,
+          ),
         ),
+        subtitle: Text(
+          'With your permission, we will use it to identify your region.',
+          style: ZegaTheme.bodySmall.copyWith(color: ZegaTheme.secondaryText),
+        ),
+        secondary: _isFetchingLocation
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : null,
       ),
-      subtitle: Text(
-        'With your permission, we will use it to identify your region.',
-        style: ZegaTheme.bodySmall.copyWith(color: ZegaTheme.secondaryText),
-      ),
-      secondary: _isFetchingLocation
-          ? const SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : null,
     );
   }
 

@@ -14,7 +14,7 @@ This is the citizen-facing mobile app for the ZEGA-ALERT system. It provides Hom
 - **Messages**: Real-time chat with staff via Socket.io
 - **Safety Zones**: View official local zones and open each mapped boundary; updates and incidents appear in Notifications. Android users can optionally enable on-device entry alerts in Settings → Personal information.
 - **Settings**: Account management, profile, region/city selection, language, accessibility, dark mode, callbacks
-- **Registration**: Phone OTP is entered on screen; in development, the temporary OTP is displayed in the app when SMS is unavailable
+- **Registration and recovery**: One OTP per attempt, sent by phone by default or email when selected; in development, the temporary phone OTP is displayed in the app when SMS is unavailable
 - **Identity**: In Settings, verify with a 16-digit FAN or scan the original ID QR; only the FAN is checked against admin-managed mock records
 
 ## Architecture

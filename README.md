@@ -132,6 +132,6 @@ unverified. Phone/OTP verification is separate.
 ## Tech notes
 
 - Passwords hashed with bcryptjs; auth via short-lived JWT access tokens + refresh token.
-- If SMS is unavailable in development, registration displays a temporary OTP in the app; codes are not printed to the backend console. Production requires SMS delivery, except for a controlled demo using `OTP_SCREEN_FALLBACK=true`.
+- Registration and password recovery send one OTP per attempt: phone by default, with an email option in the app. Configure Supabase Auth email delivery and the signup/magic-link templates with `{{ .Token }}` for email delivery. SMS demo fallback is limited to development or a controlled demo using `OTP_SCREEN_FALLBACK=true`.
 - SOS auto-dispatch matches police/dispatcher users by region and creates `dispatch_assignments`.
 - Push notifications use FCM in `services/notification.service.js`. Without Firebase credentials, development mode logs simulated pushes; notification inbox entries are still stored in the database.

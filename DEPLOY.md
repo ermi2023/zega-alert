@@ -33,6 +33,7 @@ git push origin main
 | --- | --- |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | The **entire** contents of `backend/zega-alert-firebase-adminsdk-*.json` as one line |
 | `AT_USERNAME` / `AT_API_KEY` / `AT_SENDER_ID` | Africa's Talking credentials |
+| `SUPABASE_URL` / `SUPABASE_KEY` | Supabase project URL and publishable/anon key for server-side Auth OTP requests |
 | `TURN_URLS` / `TURN_USERNAME` / `TURN_CREDENTIAL` | Optional TURN relay credentials for reliable live audio/video; obtain these from your TURN provider |
 | `OTP_SCREEN_FALLBACK` | Set to `true` only for a controlled demo to show an undelivered OTP in the app; keep `false` for public production |
 | `VITE_API_URL` (admin site) | `https://zega-alert-api.onrender.com` |
@@ -56,12 +57,18 @@ For Android push alerts while the app is in the background or closed:
 > Maps use OpenStreetMap tiles via Leaflet — **no API key or billing**, so
 > there is nothing to add for the live map.
 
-Citizen registration sends phone OTPs by SMS. In development, when SMS is not
-delivered, the code is shown in the app instead of being logged. For a
-controlled hosted demo only, set `OTP_SCREEN_FALLBACK=true`; turn it off when
-SMS delivery is configured. Do not enable this fallback for a public
-production service because showing the code in the same app does not prove
-ownership of the phone number. Email OTP delivery is not configured.
+Citizen registration and password recovery send one OTP per attempt. Phone/SMS
+is the default; users can choose email instead in the app. In Supabase,
+configure the Auth email provider/SMTP and the signup email template to display
+`{{ .Token }}` as the six-digit code; configure the magic-link template the
+same way for accounts already present in Supabase Auth. Keep `SUPABASE_URL`
+and `SUPABASE_KEY` on the backend only; do not add them to the Flutter app.
+
+In development, when SMS is unavailable, the phone code is shown in the app
+instead of being logged. For a controlled hosted demo only, set
+`OTP_SCREEN_FALLBACK=true`; turn it off when SMS delivery is configured. Do not
+enable this fallback for a public production service because showing the code
+in the same app does not prove ownership of the phone number.
 
 `JWT_SECRET`, `ENCRYPTION_KEY`, `DATABASE_URL`, `CORS_ORIGINS`, and
 `FIREBASE_STORAGE_BUCKET` are set automatically by the blueprint.

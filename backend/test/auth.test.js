@@ -28,6 +28,29 @@ test('wrong password is rejected with 401', async () => {
   assert.equal(res.body.success, false);
 });
 
+test('registration rejects mobile numbers outside Ethiopian 7 and 9 prefixes', async () => {
+  for (const phone of [
+    '0911234567',
+    '0711234567',
+    '0811234567',
+    '0611234567',
+    '91234567',
+    '71234567890',
+  ]) {
+    const res = await api(ctx.baseUrl, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        full_name: 'Invalid phone test',
+        phone,
+        email: 'invalid-phone@example.test',
+        password: 'T3stFan!Pass2026',
+        accepted_terms: true,
+      },
+    });
+    assert.equal(res.status, 400, `phone ${phone} should be rejected`);
+  }
+});
+
 test('protected endpoints reject requests without a token', async () => {
   const res = await api(ctx.baseUrl, '/api/auth/me');
   assert.equal(res.status, 401);

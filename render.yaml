@@ -4,7 +4,7 @@
 # 1. Push this repo to GitHub.
 # 2. Render dashboard -> New -> Blueprint -> pick the repo.
 # 3. Paste values for the `sync: false` env vars when prompted
-#    (Firebase service account JSON, Google Translation key, Fayda keys, Africa's Talking keys).
+#    (including Supabase Auth, Firebase, Google Translation, Fayda, and SMS credentials).
 # 4. After the API is live, set the admin static site's VITE_API_URL to the
 #    API URL, e.g. https://zega-alert-api.onrender.com
 
@@ -36,6 +36,11 @@ services:
       # internal host only resolves when the DB and service share a region.
       - key: DATABASE_URL
         sync: false
+      # Supabase Auth emails the signup and password-recovery OTPs.
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
       - key: CORS_ORIGINS
         value: "*"
       # --- Firebase (mobile push + Firestore mirror + file storage) ---
@@ -59,6 +64,13 @@ services:
       - key: AT_API_KEY
         sync: false
       - key: AT_SENDER_ID
+        sync: false
+      # Optional WebRTC TURN relay; required by some mobile networks.
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
         sync: false
 
   # ---------- Admin web (static) ----------
